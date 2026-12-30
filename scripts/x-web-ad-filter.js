@@ -1,4 +1,8 @@
-// 小夜 X 网页版去广告 v1 (2026-12-30)
+// 小夜 X 网页版去广告 v2 (2026-12-30)
+// v2: 平板实测仍有广告漏网。插件加 x.com/twitter.com QUIC/UDP443
+// 拒绝规则逼回 TCP+TLS (Safari 走 HTTP/3 时 MITM 脚本看不到响应);
+// 判定加深: 非模块条目在 content 子树任意深度带 promotedMetadata
+// 或 clientEventInfo.component=sponsored 也算推广。
 // Safari 打开 x.com 时, 时间线走 GraphQL JSON (x.com/i/api/graphql/...),
 // 推广帖的通用标记: entryId 以 promoted 开头, 或 itemContent 带
 // promotedMetadata (uBlock / 成熟 Loon X 插件同款判定, 不写死广告主)。
@@ -43,6 +47,29 @@ function isPromotedElement(el) {
   }
   // 多卡广告轮播模块
   if (content && content.displayType === "Carousel") return true;
+  // 非模块条目: content 子树深处带推广标记也算 (新版式位置可能漂移);
+  // 模块条目不走深查, 免得一个推广 item 拖死整个会话模块。
+  if (content && !Array.isArray(content.items) &&
+      deepHasPromoted(content, 0)) return true;
+  return false;
+}
+
+function deepHasPromoted(node, depth) {
+  if (!node || typeof node !== "object" || depth > 12) return false;
+  var i, k;
+  if (Array.isArray(node)) {
+    for (i = 0; i < node.length; i++) {
+      if (deepHasPromoted(node[i], depth + 1)) return true;
+    }
+    return false;
+  }
+  for (k in node) {
+    if (!Object.prototype.hasOwnProperty.call(node, k)) continue;
+    if (k === "promotedMetadata") return true;
+    if (k === "clientEventInfo" && isObj(node[k]) &&
+        node[k].component === "sponsored") return true;
+    if (deepHasPromoted(node[k], depth + 1)) return true;
+  }
   return false;
 }
 
@@ -94,6 +121,7 @@ function processText(text) {
   // 快速预检: 没有推广标记直接放行, 不解析大 JSON
   if (text.indexOf("promotedMetadata") < 0 &&
       text.indexOf('"promoted') < 0 &&
+      text.indexOf('"sponsored"') < 0 &&
       text.indexOf('"Carousel"') < 0) return null;
   var data = JSON.parse(text);
   var stats = { removed: 0, nodes: 0 };

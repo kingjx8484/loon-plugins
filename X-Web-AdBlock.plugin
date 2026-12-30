@@ -4,6 +4,13 @@
 #!homepage = https://github.com/kingjx8484/loon-plugins
 #!tag = X,Twitter,去广告
 
+[Rule]
+# 拒绝 x.com/twitter.com 的 UDP/QUIC，促使 Safari 回退到可被 MitM/脚本检查的 TCP+TLS（原生 App 走 api.x.com，不受影响）
+AND,((DOMAIN,x.com),(PROTOCOL,QUIC)),REJECT
+AND,((DOMAIN,x.com),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT
+AND,((DOMAIN,twitter.com),(PROTOCOL,QUIC)),REJECT
+AND,((DOMAIN,twitter.com),(PROTOCOL,UDP),(DEST-PORT,443)),REJECT
+
 [Script]
 http-response ^https:\/\/(?:x|twitter)\.com\/i\/api\/(?:graphql\/[^/]+\/[^/?#]+|2\/guide\.json)(?:\?[^#]*)?$ script-path=https://cdn.jsdelivr.net/gh/kingjx8484/loon-plugins@main/scripts/x-web-ad-filter.js,requires-body=true,binary-body-mode=false,timeout=15,tag=X 网页推广帖过滤（小夜）
 
