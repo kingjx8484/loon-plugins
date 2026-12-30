@@ -11,3 +11,15 @@ https://cdn.jsdelivr.net/gh/kingjx8484/loon-plugins@main/YouTube-Merged.plugin
 ```
 
 需开启 MitM 并信任证书。原作者：kwoktszfung123 / teaoea / Maasea。
+
+## X 网页版去广告
+
+Safari 打开 x.com 时过滤 GraphQL 时间线响应，整条剔除推广帖（promotedMetadata 标记）、多卡广告轮播与推广趋势，覆盖首页、关注、搜索、帖子详情、个人页与列表。原生 X App 证书固定，只管网页版。
+
+导入链接（jsDelivr 镜像）：
+
+```
+https://cdn.jsdelivr.net/gh/kingjx8484/loon-plugins@main/X-Web-AdBlock.plugin
+```
+
+需开启 MitM 并信任证书。
