@@ -1,4 +1,10 @@
-// 小夜 YouTube 信息流赞助商广告补充过滤 v2 (2026-12-25)
+// 小夜 YouTube 信息流赞助商广告补充过滤 v3 (2026-12-30)
+// v3: 加网页版分支。Safari 打开 youtube.com 时 browse/next/search
+// 返回的是 JSON (不是 App 的 protobuf), 赞助商卡是
+// richItemRenderer.content.adSlotRenderer 一类 renderer; 首屏
+// HTML 里还有 ytInitialData 内嵌同一份 JSON。两处都按整类通用
+// 广告 renderer 标记剔除 (adSlot / inFeedAdLayout / promoted* /
+// displayAd 等, 不写死广告主), 解析异常一律原样放行。
 // v2: 补 deferredUpdate 延迟下发路径 (停留时突然冒出的赞助商大卡,
 // 实抓样本 60597: 10/49399797/32/1/6/1/50195462/1/153515154)。
 // 判定按赞助商卡通用标记 (skip_ad_on_block / pagead 等), 不写死
@@ -219,14 +225,277 @@ function clean(buf, type, budget, depth) {
   return { body: removed > 0 ? joinBytes(parts) : buf, removed: removed, drop: drop };
 }
 
+// ---- 网页版 JSON 分支 ----
+// 广告 renderer 判定按整类通用标记, 不写死广告主/layout 名单:
+// adSlotRenderer / inFeedAdLayoutRenderer / displayAdRenderer /
+// promotedSparklesWebRenderer / promotedVideoRenderer 等成熟
+// 过滤清单 (uBlock 等) 隐藏的同一批 renderer, 在数据层整条剔除。
+var AD_JSON_KEYS = {
+  adSlotRenderer: true, inFeedAdLayoutRenderer: true,
+  displayAdRenderer: true, actionCompanionAdRenderer: true,
+  companionSlotRenderer: true, bannerPromoRenderer: true,
+  statementBannerRenderer: true, mealbarPromoRenderer: true,
+  searchPyvRenderer: true, compactPromotedVideoRenderer: true,
+  playerAds: true, adPlacements: true, adSlots: true
+};
+
+function isAdJsonKey(key) {
+  if (AD_JSON_KEYS[key]) return true;
+  if (/^ads?[A-Z]/.test(key)) return true; // adSlot/adBreak/adsEngagementPanel...
+  if (/^(promoted|sponsored)[A-Z]/.test(key)) return true;
+  if (/Ad[A-Z][A-Za-z0-9]*Renderer$/.test(key)) return true; // inFeedAdLayout/displayAd...
+  if (/AdsRenderer$/.test(key)) return true;
+  return false;
+}
+
+function isPlainObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function hasDirectAdKey(obj) {
+  if (!isPlainObject(obj)) return false;
+  for (var k in obj) {
+    if (Object.prototype.hasOwnProperty.call(obj, k) && isAdJsonKey(k)) return true;
+  }
+  return false;
+}
+
+// item 类卡片里带广告徽章 (BADGE_STYLE_TYPE_AD) 也算赞助商卡;
+// 只查 item 包装, 不查 section/shelf 容器, 防整段误伤。
+// 创作者付费推广披露 (paidPromotionBadgeRenderer) 不在此列。
+function hasAdBadge(node, depth, budget) {
+  if (!node || typeof node !== "object" || depth > 24) return false;
+  if (++budget.nodes > 20000) return false;
+  var i, k;
+  if (Array.isArray(node)) {
+    for (i = 0; i < node.length; i++) {
+      if (hasAdBadge(node[i], depth + 1, budget)) return true;
+    }
+    return false;
+  }
+  for (k in node) {
+    if (!Object.prototype.hasOwnProperty.call(node, k)) continue;
+    if (k === "adBadgeRenderer" || k === "adBadge") return true;
+    if ((k === "badgeStyle" || k === "style") &&
+        node[k] === "BADGE_STYLE_TYPE_AD") return true;
+    if (hasAdBadge(node[k], depth + 1, budget)) return true;
+  }
+  return false;
+}
+
+var ITEM_WRAPPERS = {
+  richItemRenderer: true, videoRenderer: true, compactVideoRenderer: true,
+  gridVideoRenderer: true, reelItemRenderer: true, lockupViewModel: true
+};
+
+function isAdJsonElement(el) {
+  if (!isPlainObject(el)) return false;
+  if (hasDirectAdKey(el)) return true;
+  // richItemRenderer/richSectionRenderer 的 content 直接是广告 renderer
+  var wrappers = ["richItemRenderer", "richSectionRenderer"];
+  for (var i = 0; i < wrappers.length; i++) {
+    var w = el[wrappers[i]];
+    if (isPlainObject(w) && hasDirectAdKey(w.content)) return true;
+  }
+  if (hasDirectAdKey(el.content)) return true;
+  for (var k in el) {
+    if (Object.prototype.hasOwnProperty.call(el, k) && ITEM_WRAPPERS[k]) {
+      if (hasAdBadge(el, 0, { nodes: 0 })) return true;
+      break;
+    }
+  }
+  return false;
+}
+
+// 广告子节点被删空后剩下的空包装 (空白卡/空段), 一并剔掉
+function isEmptyWrapper(el) {
+  if (!isPlainObject(el)) return false;
+  function emptyObj(v) { return isPlainObject(v) && Object.keys(v).length === 0; }
+  function emptyArr(v) { return Array.isArray(v) && v.length === 0; }
+  var w;
+  if (isPlainObject(el.richItemRenderer) && emptyObj(el.richItemRenderer.content)) return true;
+  if (isPlainObject(el.richSectionRenderer)) {
+    w = el.richSectionRenderer.content;
+    if (emptyObj(w)) return true;
+    if (isPlainObject(w) && isPlainObject(w.richShelfRenderer) &&
+        emptyArr(w.richShelfRenderer.contents)) return true;
+    if (isPlainObject(w) && isPlainObject(w.shelfRenderer) &&
+        isPlainObject(w.shelfRenderer.content) &&
+        isPlainObject(w.shelfRenderer.content.horizontalListRenderer) &&
+        emptyArr(w.shelfRenderer.content.horizontalListRenderer.items)) return true;
+  }
+  if (isPlainObject(el.itemSectionRenderer) &&
+      emptyArr(el.itemSectionRenderer.contents)) return true;
+  return false;
+}
+
+function pruneJson(node, state, depth) {
+  if (!node || typeof node !== "object") return node;
+  if (depth > 200) fail("json-depth-limit");
+  if (++state.nodes > 1000000) fail("json-node-limit");
+  var i, k;
+  if (Array.isArray(node)) {
+    var out = [];
+    for (i = 0; i < node.length; i++) {
+      var el = node[i];
+      if (isAdJsonElement(el)) { state.removed++; continue; }
+      var before = state.removed;
+      out.push(pruneJson(el, state, depth + 1));
+      if (state.removed > before && isEmptyWrapper(el)) out.pop();
+    }
+    return out;
+  }
+  for (k in node) {
+    if (!Object.prototype.hasOwnProperty.call(node, k)) continue;
+    if (isAdJsonKey(k)) { delete node[k]; state.removed++; continue; }
+    node[k] = pruneJson(node[k], state, depth + 1);
+  }
+  return node;
+}
+
+function stringifyJsonSafe(obj) {
+  // 转义 < 防 splicing 回 HTML 时字符串里的 </script> 提前闭合脚本
+  return JSON.stringify(obj)
+    .replace(/</g, "\\u003c")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+function processJsonText(text) {
+  var prefix = "";
+  var body = text;
+  if (body.indexOf(")]}'") === 0) {
+    var nl = body.indexOf("\n");
+    if (nl < 0) return null;
+    prefix = body.slice(0, nl + 1);
+    body = body.slice(nl + 1);
+  }
+  var data = JSON.parse(body);
+  var state = { removed: 0, nodes: 0 };
+  data = pruneJson(data, state, 0);
+  if (!state.removed) return null;
+  return { text: prefix + stringifyJsonSafe(data), removed: state.removed };
+}
+
+function isWebPageUrl(url) {
+  return /^https:\/\/(?:www\.|m\.)youtube\.com\/(?:(?:results|watch|playlist)(?:\?[^#]*)?|feed\/[^#]*|\?[^#]*|)$/.test(url || "");
+}
+
+// 首屏 HTML: 定位 ytInitialData = {...}, 括号配平抠出 JSON,
+// 剔完拼回去; 抠不出/解析失败一律原样放行。
+function processHtmlText(text, url) {
+  if (!isWebPageUrl(url) || typeof text !== "string") return null;
+  if (text.indexOf("ytInitialData") < 0) return null;
+  var m = /ytInitialData"?\]?\s*=\s*\{/.exec(text);
+  if (!m) return null;
+  var start = m.index + m[0].length - 1;
+  var depth = 0, inStr = false, esc = false, end = -1;
+  for (var i = start; i < text.length; i++) {
+    var c = text.charAt(i);
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') inStr = true;
+    else if (c === "{") depth++;
+    else if (c === "}") {
+      depth--;
+      if (depth === 0) { end = i + 1; break; }
+    }
+  }
+  if (end < 0) return null;
+  var data;
+  try { data = JSON.parse(text.slice(start, end)); } catch (e) { return null; }
+  var state = { removed: 0, nodes: 0 };
+  data = pruneJson(data, state, 0);
+  if (!state.removed) return null;
+  return {
+    text: text.slice(0, start) + stringifyJsonSafe(data) + text.slice(end),
+    removed: state.removed
+  };
+}
+
+// 手写 UTF-8 编解码, 不依赖运行时是否有 TextDecoder/TextEncoder
+function decodeUtf8(bytes) {
+  var out = [], i = 0;
+  while (i < bytes.length) {
+    var b = bytes[i], cp, extra;
+    if (b < 128) { cp = b; extra = 0; }
+    else if ((b & 224) === 192) { cp = b & 31; extra = 1; }
+    else if ((b & 240) === 224) { cp = b & 15; extra = 2; }
+    else if ((b & 248) === 240) { cp = b & 7; extra = 3; }
+    else fail("invalid-utf8");
+    if (i + extra >= bytes.length) fail("invalid-utf8");
+    for (var j = 1; j <= extra; j++) {
+      var cb = bytes[i + j];
+      if ((cb & 192) !== 128) fail("invalid-utf8");
+      cp = cp * 64 + (cb & 63);
+    }
+    i += extra + 1;
+    if (cp > 1114111) fail("invalid-utf8");
+    if (cp >= 65536) {
+      cp -= 65536;
+      out.push(String.fromCharCode(55296 + Math.floor(cp / 1024), 56320 + (cp % 1024)));
+    } else {
+      out.push(String.fromCharCode(cp));
+    }
+  }
+  return out.join("");
+}
+
+function encodeUtf8(str) {
+  var bytes = [];
+  for (var i = 0; i < str.length; i++) {
+    var cp = str.charCodeAt(i);
+    if (cp >= 55296 && cp <= 56319 && i + 1 < str.length) {
+      var lo = str.charCodeAt(i + 1);
+      if (lo >= 56320 && lo <= 57343) {
+        cp = 65536 + (cp - 55296) * 1024 + (lo - 56320);
+        i++;
+      }
+    }
+    if (cp < 128) bytes.push(cp);
+    else if (cp < 2048) bytes.push(192 + Math.floor(cp / 64), 128 + (cp % 64));
+    else if (cp < 65536) {
+      bytes.push(224 + Math.floor(cp / 4096),
+        128 + (Math.floor(cp / 64) % 64), 128 + (cp % 64));
+    } else {
+      bytes.push(240 + Math.floor(cp / 262144),
+        128 + (Math.floor(cp / 4096) % 64),
+        128 + (Math.floor(cp / 64) % 64), 128 + (cp % 64));
+    }
+  }
+  return new Uint8Array(bytes);
+}
+
 function endpointOf(url) {
   var m = /\/youtubei\/v1\/(browse|next|search)(?:\?[^#]*)?$/.exec(url || "");
   return m ? m[1] : null;
 }
 
 function processBody(bytes, url) {
+  if (!bytes || !bytes.length) return null;
   var ep = endpointOf(url);
-  if (!ep || !bytes || !bytes.length) return null;
+  if (!ep) {
+    // 网页首屏 HTML (二进制模式兜底; 插件里 HTML 规则走字符串模式)
+    if (!isWebPageUrl(url)) return null;
+    var htmlOut = processHtmlText(decodeUtf8(bytes), url);
+    if (!htmlOut) return null;
+    return { body: encodeUtf8(htmlOut.text), removed: htmlOut.removed };
+  }
+  // 网页版 browse/next/search 返回 JSON; App 返回 protobuf。
+  // JSON 首字节是 { 或 )]}' 前缀, protobuf 不会以此开头。
+  var first = 0;
+  while (first < bytes.length &&
+         (bytes[first] === 32 || bytes[first] === 9 ||
+          bytes[first] === 10 || bytes[first] === 13)) first++;
+  if (first < bytes.length && (bytes[first] === 123 || bytes[first] === 41)) {
+    var jsonOut = processJsonText(decodeUtf8(bytes));
+    if (!jsonOut) return null;
+    return { body: encodeUtf8(jsonOut.text), removed: jsonOut.removed };
+  }
   var budget = { fields: 0 };
   var topType = ep === "next" ? "next" : "browse";
   var result = clean(bytes, topType, budget, 0);
@@ -247,14 +516,25 @@ if (typeof $response !== "undefined" && typeof $done === "function") {
       bytes = new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength);
     }
     var url = (typeof $request !== "undefined" && $request.url) || "";
-    var out = bytes ? processBody(bytes, url) : null;
-    if (out) $done({ body: out.body });
-    else $done({});
+    if (typeof rawBody === "string") {
+      // 网页首屏 HTML 规则 (binary-body-mode=false)
+      var htmlOut = processHtmlText(rawBody, url);
+      if (htmlOut) $done({ body: htmlOut.text });
+      else $done({});
+    } else {
+      var out = bytes ? processBody(bytes, url) : null;
+      if (out) $done({ body: out.body });
+      else $done({});
+    }
   } catch (e) {
     $done({});
   }
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { processBody: processBody, isAdCard: isAdCard, layoutName: layoutName, parseFields: parseFields };
+  module.exports = {
+    processBody: processBody, isAdCard: isAdCard, layoutName: layoutName,
+    parseFields: parseFields, processJsonText: processJsonText,
+    processHtmlText: processHtmlText, isAdJsonKey: isAdJsonKey
+  };
 }

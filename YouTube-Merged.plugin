@@ -1,5 +1,5 @@
 #!name = YouTube 去广告全家桶（小夜合并版）
-#!desc = 整合 teaoea（主站 YouTube 去广告/后台播放/字幕翻译/UP主屏蔽）与 Maasea/可莉（YouTube Music 去广告/后台播放/底栏精简/歌词翻译）。采用 User-Agent 精准分流机制：youtubemusic 仅执行 Maasea 逻辑，主站 com.google.ios.youtube 仅执行 teaoea 逻辑，杜绝双脚本冲突。需开启 MitM（建议启用 MitM over HTTP/2）并信任证书。 另合并小夜信息流赞助商广告补充过滤：browse/next/search 里带强广告标记的赞助商卡整条剔除，补二合一漏网的新版广告卡。
+#!desc = 整合 teaoea（主站 YouTube 去广告/后台播放/字幕翻译/UP主屏蔽）与 Maasea/可莉（YouTube Music 去广告/后台播放/底栏精简/歌词翻译）。采用 User-Agent 精准分流机制：youtubemusic 仅执行 Maasea 逻辑，主站 com.google.ios.youtube 仅执行 teaoea 逻辑，杜绝双脚本冲突。需开启 MitM（建议启用 MitM over HTTP/2）并信任证书。 另合并小夜信息流赞助商广告补充过滤：browse/next/search 里带强广告标记的赞助商卡整条剔除（App protobuf 与网页 JSON 双分支），网页首屏 HTML 的 ytInitialData 同步剔除，补二合一漏网的新版广告卡与 Safari 网页版赞助商卡。
 #!author = kingjx8484 / 小夜（原作者 kwoktszfung123 / teaoea / Maasea）
 #!icon = https://raw.githubusercontent.com/teaoea/shell/main/plugins/YouTube/assets/youtube.png
 #!homepage = https://github.com/kingjx8484/loon-plugins
@@ -67,6 +67,8 @@ http-response ^https:\/\/[\w-]+\.googlevideo\.com\/(?:videoplayback|initplayback
 
 # --- 小夜信息流赞助商广告补充过滤 ---
 http-response ^https:\/\/(?:youtubei(?:-att)?\.googleapis\.com|(?:www\.|m\.)?youtube\.com)\/youtubei\/v1\/(?:browse|next|search)(?:\?[^#]*)?$ script-path=https://cdn.jsdelivr.net/gh/kingjx8484/loon-plugins@main/scripts/yt-feed-ad-filter.js,requires-body=true,binary-body-mode=true,timeout=15,tag=YouTube 信息流赞助商广告过滤（小夜）
+# --- 小夜网页版首屏赞助商广告过滤（HTML 内嵌 ytInitialData） ---
+http-response ^https:\/\/(?:www\.|m\.)youtube\.com\/(?:(?:results|watch|playlist)(?:\?[^#]*)?|feed\/[^#]*|\?[^#]*|)$ script-path=https://cdn.jsdelivr.net/gh/kingjx8484/loon-plugins@main/scripts/yt-feed-ad-filter.js,requires-body=true,binary-body-mode=false,timeout=15,tag=YouTube 网页赞助商广告过滤（小夜）
 
 # --- 统一响应分流：所有 youtubei/v1/* 核心接口（内置 UA 分流，同一封包绝不重复处理） ---
 http-response ^https:\/\/(?:youtubei(?:-att)?\.googleapis\.com|(?:www\.|m\.|music\.)?youtube\.com)\/youtubei\/v1\/(?:browse|next|player|search|reel\/reel_watch_sequence|guide|account\/get_setting|get_watch|log_event|config)(?:\?[^#]*)?$ script-path=https://raw.githubusercontent.com/kwoktszfung123/loon-plugins/main/scripts/youtube-allinone.response.js,requires-body=true,binary-body-mode=true,timeout=30,argument=[{log_enabled},{log_level},{capture_budget},{hide_home_shorts},{blocked_channels},{blocked_channels_url},{background_playback},{quality_research},{ytmBackgroundPlayback},{blockUpload},{blockShorts},{blockImmersive},{captionLang},{debug}],tag=YouTube All-in-One 响应分流处理
